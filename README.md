@@ -4,9 +4,9 @@ Three tiny native macOS menu-bar apps. No windows, no Dock icon, no dependencies
 
 | App | What it does |
 |---|---|
-| **Disk Space Bar** | Shows free space on the system disk. Turns red and notifies below a configurable level (default 5%). |
-| **Memory Bar** | Shows memory and swap use and warns *before* macOS starts killing apps. Names the biggest culprit and offers a one-click fix (always asks first). |
-| **Slot Bar** | Keeps several AI coding sessions (or people) on one Mac from running too many heavy jobs at once: large test suites, compiles, installs, simulators. A queue with a fixed number of slots; the menu bar shows slots **A**, **B**, ... coloured by status and who holds each. Includes the `slot` command-line tool. |
+| **[Disk Space Bar](apps/DiskSpaceBar)** | Shows free space on the system disk. Turns red and notifies below a configurable level (default 5%). |
+| **[Memory Bar](apps/MemoryBar)** | Shows memory and swap use and warns *before* macOS starts killing apps. Names the biggest culprit and offers a one-click fix (always asks first). |
+| **[Slot Bar](apps/SlotBar)** | Keeps several AI coding sessions (or people) on one Mac from running too many heavy jobs at once: large test suites, compiles, installs, simulators. A queue with a fixed number of slots; the menu bar shows slots **A**, **B**, ... coloured by status and who holds each. Includes the `slot` command-line tool. |
 
 See the [gallery](gallery) for screenshots. Each app has its own README in [`apps/`](apps).
 
