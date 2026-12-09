@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""slot - machine-wide heavy-slot semaphore (2 slots: A, B). State: ~/.slotd/state.json"""
+import argparse, fcntl, json, os, shutil, subprocess, sys, threading, time, uuid
+
+HOME = os.path.expanduser("~/.slotd")
+STATE = os.path.join(HOME, "state.json")
+LOCK = os.path.join(HOME, "state.lock")
+LOG = os.path.join(HOME, "events.log")
+LETTERS = "ABCDEFGH"
+MIN_DISK_GIB = float(os.environ.get("SLOT_MIN_DISK_GIB", "40"))
+DEFAULT_TTL = 45 * 60
+PRESSURE_GRACE_S = float(os.environ.get("SLOT_PRESSURE_GRACE_S", "30"))
+
+
+def now(): return time.time()
+
+
+def alive(pid):
+    if not pid: return True
+    try: os.kill(int(pid), 0); return True
+    except ProcessLookupError: return False
+    except PermissionError: return True
+
+
+def log(msg):
+    with open(LOG, "a") as f: f.write(time.strftime("%F %T ") + msg + "\n")
+
+
+class Store:
+    def __enter__(self):
+        os.makedirs(HOME, exist_ok=True)
+        self.lf = open(LOCK, "w"); fcntl.flock(self.lf, fcntl.LOCK_EX)
+        try: self.s = json.load(open(STATE))
+        except Exception: self.s = {}
+        self.s.setdefault("n", 2)
+        self.s.setdefault("slots", {})
+        for k in LETTERS[:self.s["n"]]: self.s["slots"].setdefault(k, None)
+        self.s.setdefault("queue", []); self.s.setdefault("prio", {}); self.s.setdefault("paused", False)
+        self.reap(); self.grant()
+        return self
+
+    def __exit__(self, *a):
+        self.s["updated"] = now()
+        tmp = STATE + ".tmp"; json.dump(self.s, open(tmp, "w"), indent=1); os.replace(tmp, STATE)
+        fcntl.flock(self.lf, fcntl.LOCK_UN); self.lf.close()
+
+    def reap(self):
+        for k, l in self.s["slots"].items():
+            if l and (not alive(l.get("pid")) or l["expires_at"] < now()):
+                log(f"reap {k} {l['session']} ({'dead pid' if not alive(l.get('pid')) else 'expired'})")
+                self.s["slots"][k] = None
+        for k in [k for k, l in self.s["slots"].items() if l is None and k not in LETTERS[:self.s["n"]]]: del self.s["slots"][k]
+        self.s["queue"] = [q for q in self.s["queue"] if alive(q.get("pid")) and q["queued_at"] + q.get("wait_ttl", 6 * 3600) > now()]
+
+    def eff(self, q): return q["prio"] + self.s["prio"].get(q["session"], 0)
+
+    def gate(self):
+        try:
+            du = shutil.disk_usage("/System/Volumes/Data")
+            if du.free / 2**30 < MIN_DISK_GIB: return f"disk {du.free/2**30:.0f} GiB < {MIN_DISK_GIB:.0f}"
+            p = subprocess.run(["sysctl", "-n", "kern.memorystatus_vm_pressure_level"], capture_output=True, text=True).stdout.strip()
+            if p and p != "1":
+                since = self.s.setdefault("pressure_since", now())
+                if now() - since >= PRESSURE_GRACE_S: return f"memory pressure level {p} for {int(now()-since)}s"
+            else:
+                self.s.pop("pressure_since", None)
+        except Exception: pass
+        return None
+
+    def grant(self):
+        self.s["gate"] = None
+        if self.s["paused"] or not self.s["queue"]: return
+        free = [k for k in LETTERS[:self.s["n"]] if not self.s["slots"].get(k)]
+        if not free: return
+        g = None if os.environ.get("SLOT_NO_GATE") else self.gate()
+        self.s["gate"] = g
+        if g: return
+        self.s["queue"].sort(key=lambda q: (-self.eff(q), q["queued_at"]))
+        held = {l.get("excl") for l in self.s["slots"].values() if l and l.get("excl")}
+        for q in list(self.s["queue"]):
+            if not free: break
+            if q.get("excl") and q["excl"] in held: continue
+            self.s["queue"].remove(q); k = free.pop(0)
+            if q.get("excl"): held.add(q["excl"])
+            self.s["slots"][k] = dict(q, slot=k, granted_at=now(), expires_at=now() + q["ttl"])
+            log(f"grant {k} {q['session']}: {q['what']}")
+
+    def find(self, ident):
+        for k, l in self.s["slots"].items():
+            if l and (l["id"] == ident or l["session"] == ident): return ("lease", k, l)
+        for q in self.s["queue"]:
+            if q["id"] == ident or q["session"] == ident: return ("queue", None, q)
+        return None
+
+
+def cmd_acquire(a):
+    with Store() as st:
+        ex = st.find(a.session)
+        if ex and ex[0] == "lease" and not a.new:
+            rid = ex[2]["id"]
+        else:
+            rid = uuid.uuid4().hex[:8]
+            st.s["queue"].append(dict(id=rid, session=a.session, what=a.what, worktree=a.worktree or "",
+                                      pid=a.pid, prio=a.prio, excl=a.excl, ttl=int(a.ttl * 60), queued_at=now()))
+            log(f"request {a.session}: {a.what}"); st.grant()
+    while True:
+        with Store() as st:
+            f = st.find(rid)
+            if f and f[0] == "lease":
+                print(f"GRANTED slot={f[1]} id={rid}"); return 0
+            if not f: print("DROPPED"); return 2
+            pos = [q["id"] for q in sorted(st.s["queue"], key=lambda q: (-st.eff(q), q["queued_at"]))].index(rid) + 1
+            gate = st.s["gate"]
+        if not a.wait:
+            print(f"QUEUED id={rid} position={pos}" + (f" gated={gate}" if gate else "")); return 3
+        time.sleep(3)
+
+
+def cmd_release(a):
+    with Store() as st:
+        f = st.find(a.ident)
+        if not f: print("nothing to release"); return 0
+        if f[0] == "lease": st.s["slots"][f[1]] = None; log(f"release {f[1]} {f[2]['session']}")
+        else: st.s["queue"].remove(f[2])
+        st.grant()
+    print("released"); return 0
+
+
+def cmd_heartbeat(a):
+    with Store() as st:
+        f = st.find(a.ident)
+        if f and f[0] == "lease": f[2]["expires_at"] = now() + f[2]["ttl"]; print("ok"); return 0
+    print("no lease"); return 1
+
+
+def cmd_status(a):
+    with Store() as st:
+        s = dict(st.s); s["queue"] = sorted(st.s["queue"], key=lambda q: (-st.eff(q), q["queued_at"]))
+        for q in s["queue"]: q["eff"] = st.eff(q)
+        s["now"] = now()
+    if a.json: print(json.dumps(s)); return 0
+    for k in sorted(s["slots"]):
+        l = s["slots"][k]
+        print(f"{k}{' (draining)' if k not in LETTERS[:s['n']] else ''}: " + (f"{l['session']} - {l['what']} [{l['worktree']}] {int((now()-l['granted_at'])/60)}m, expires in {int((l['expires_at']-now())/60)}m" if l else "free"))
+    for i, q in enumerate(s["queue"], 1): print(f" queue {i}: {q['session']} - {q['what']} (prio {q['eff']}, id {q['id']})")
+    if s["paused"]: print("PAUSED")
+    if s.get("gate"): print("GATED:", s["gate"])
+    return 0
+
+
+def cmd_prio(a):
+    with Store() as st:
+        if a.req:
+            f = st.find(a.target)
+            if not f or f[0] != "queue": print("not queued"); return 1
+            f[2]["prio"] = a.value
+        else: st.s["prio"][a.target] = a.value
+        st.grant()
+    print("ok"); return 0
+
+
+def cmd_slots(a):
+    with Store() as st:
+        n = st.s["n"] + {"add": 1, "remove": -1}.get(a.op, 0) if a.op != "set" else a.n
+        st.s["n"] = max(1, min(len(LETTERS), n)); log(f"capacity -> {st.s['n']}")
+        st.reap(); st.grant()
+        print(f"capacity {st.s['n']} slots: {', '.join(LETTERS[:st.s['n']])}")
+    return 0
+
+
+def cmd_pause(a):
+    with Store() as st: st.s["paused"] = a.state == "pause"
+    print(a.state + "d"); return 0
+
+
+def cmd_run(a):
+    a.wait = True; a.new = True; a.pid = os.getpid()
+    out = []
+    import io, contextlib
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf): cmd_acquire(a)
+    rid = buf.getvalue().split("id=")[1].strip()
+    stop = threading.Event()
+    def hb():
+        while not stop.wait(60):
+            with Store() as st:
+                f = st.find(rid)
+                if f and f[0] == "lease": f[2]["expires_at"] = now() + f[2]["ttl"]
+    threading.Thread(target=hb, daemon=True).start()
+    try: rc = subprocess.call(a.cmd)
+    finally:
+        stop.set(); cmd_release(argparse.Namespace(ident=rid))
+    return rc
+
+
+def main():
+    p = argparse.ArgumentParser(prog="slot"); sp = p.add_subparsers(dest="c", required=True)
+    def acq(n):
+        x = sp.add_parser(n); x.add_argument("--session", required=True); x.add_argument("--what", required=True)
+        x.add_argument("--worktree"); x.add_argument("--excl", help="exclusive key, e.g. git-push-hook: never two leases with same key"); x.add_argument("--pid", type=int); x.add_argument("--prio", type=int, default=0)
+        x.add_argument("--ttl", type=float, default=DEFAULT_TTL / 60, help="minutes until lease expires unless heartbeated")
+        x.add_argument("--wait", action="store_true"); x.add_argument("--new", action="store_true"); return x
+    acq("acquire").set_defaults(f=cmd_acquire)
+    r = acq("run"); r.add_argument("cmd", nargs=argparse.REMAINDER); r.set_defaults(f=cmd_run)
+    x = sp.add_parser("release"); x.add_argument("ident", help="lease id or session name"); x.set_defaults(f=cmd_release)
+    x = sp.add_parser("heartbeat"); x.add_argument("ident"); x.set_defaults(f=cmd_heartbeat)
+    x = sp.add_parser("status"); x.add_argument("--json", action="store_true"); x.set_defaults(f=cmd_status)
+    x = sp.add_parser("prio"); x.add_argument("target"); x.add_argument("value", type=int); x.add_argument("--req", action="store_true"); x.set_defaults(f=cmd_prio)
+    for n in ("add", "remove"):
+        x = sp.add_parser(n + "-slot"); x.set_defaults(f=cmd_slots, op=n)
+    x = sp.add_parser("slots", help="slots N sets capacity (1-8)"); x.add_argument("n", type=int); x.set_defaults(f=cmd_slots, op="set")
+    for n in ("pause", "resume"):
+        x = sp.add_parser(n); x.set_defaults(f=cmd_pause, state=n)
+    a = p.parse_args()
+    if a.c == "run" and a.cmd and a.cmd[0] == "--": a.cmd = a.cmd[1:]
+    sys.exit(a.f(a))
+
+main()
