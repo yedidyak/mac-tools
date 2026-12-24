@@ -178,7 +178,10 @@ def cmd_run(a):
     out = []
     import io, contextlib
     buf = io.StringIO()
-    with contextlib.redirect_stdout(buf): cmd_acquire(a)
+    with contextlib.redirect_stdout(buf): rc = cmd_acquire(a)
+    if rc:
+        print(f"slot: request dropped, command NOT run (session: {a.session}, job: {a.what})", file=sys.stderr)
+        return rc
     rid = buf.getvalue().split("id=")[1].strip()
     stop = threading.Event()
     def hb():
