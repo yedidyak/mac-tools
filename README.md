@@ -1,25 +1,130 @@
-# mac-tools
+<p align="center">
+  <img src="design/readme/hero.png" width="100%" alt="mac-tools: Disk Space Bar, Memory Bar and Slot Bar, three tiny native apps for your Mac's menu bar">
+</p>
 
-Three tiny native macOS menu-bar apps. No windows, no Dock icon, no dependencies.
+<p align="center">
+  <a href="../../releases/latest"><img src="https://img.shields.io/github/v/release/yedidyak/mac-tools?label=release&color=1f86ff" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/macOS-13%2B-444" alt="macOS 13 or later">
+  <img src="https://img.shields.io/badge/universal-Apple%20Silicon%20%2B%20Intel-444" alt="Universal: Apple Silicon and Intel">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-34d27b" alt="MIT license"></a>
+</p>
 
-| App | What it does |
+<p align="center">No windows, no Dock icon, no dependencies.</p>
+
+<table align="center">
+  <tr>
+    <td align="center" width="33%">
+      <a href="#disk-space-bar"><img src="design/icons/DiskSpaceBar.svg" width="112" alt="Disk Space Bar icon"></a><br>
+      <b>Disk Space Bar</b><br>
+      Free disk space, always in view<br><br>
+      <a href="../../releases/latest/download/Disk-Space-Bar.zip"><b>Download</b></a>
+    </td>
+    <td align="center" width="33%">
+      <a href="#memory-bar"><img src="design/icons/MemoryBar.svg" width="112" alt="Memory Bar icon"></a><br>
+      <b>Memory Bar</b><br>
+      A warning before apps get killed<br><br>
+      <a href="../../releases/latest/download/Memory-Bar.zip"><b>Download</b></a>
+    </td>
+    <td align="center" width="33%">
+      <a href="#slot-bar"><img src="design/icons/SlotBar.svg" width="112" alt="Slot Bar icon"></a><br>
+      <b>Slot Bar</b><br>
+      A queue for heavy jobs<br><br>
+      <a href="../../releases/latest/download/Slot-Bar.zip"><b>Download</b></a>
+    </td>
+  </tr>
+</table>
+
+## Disk Space Bar
+
+<img src="gallery/disk-space-bar/menu.png" width="270" align="right" alt="Disk Space Bar menu showing free, used and total space">
+
+Shows the free space on your system disk.
+
+- 🔴 Turns red and notifies you when space runs low (5% by default, any level you like)
+- Free, used and total capacity in the menu
+- Updates every 20 seconds and after wake
+
+[More about Disk Space Bar →](apps/DiskSpaceBar)
+
+<br clear="both">
+
+## Memory Bar
+
+<img src="gallery/memory-bar/menu.png" width="330" align="right" alt="Memory Bar menu showing memory, swap, pressure and the biggest users">
+
+Shows memory and swap use, and warns you *before* macOS starts killing apps.
+
+- 🟠 Early warning when swap, one process or memory pressure starts climbing
+- 🔴 Critical when memory is nearly gone
+- Names the biggest culprit and offers a one-click fix
+- Always asks before it stops anything
+
+[More about Memory Bar →](apps/MemoryBar)
+
+<br clear="both">
+
+## Slot Bar
+
+Keeps several AI coding sessions (or people) on one Mac from running too many heavy jobs at once: large test suites,
+compiles, installs, simulators. Each job waits its turn for one of a fixed number of slots.
+
+<p align="center">
+  <img src="design/readme/slots.png" width="100%" alt="Four sessions ask for a slot. Two run in slots A and B, and the other two wait in the queue.">
+</p>
+
+<img src="gallery/slot-bar/menu.png" width="400" align="right" alt="Slot Bar menu showing who holds each slot">
+
+The menu bar shows one letter per slot:
+
+| Colour | Slot is |
 |---|---|
-| **[Disk Space Bar](apps/DiskSpaceBar)** | Shows free space on the system disk. Turns red and notifies below a configurable level (default 5%). |
-| **[Memory Bar](apps/MemoryBar)** | Shows memory and swap use and warns *before* macOS starts killing apps. Names the biggest culprit and offers a one-click fix (always asks first). |
-| **[Slot Bar](apps/SlotBar)** | Keeps several AI coding sessions (or people) on one Mac from running too many heavy jobs at once: large test suites, compiles, installs, simulators. A queue with a fixed number of slots; the menu bar shows slots **A**, **B**, ... coloured by status and who holds each. Includes the `slot` command-line tool. |
+| 🟢 Green | free |
+| 🔴 Red | in use |
+| 🟠 Orange | about to expire |
+| ⚪ Gray | paused |
+| 🟣 Purple | being removed |
 
-See the [gallery](gallery) for screenshots. Each app has its own README in [`apps/`](apps).
+From the menu you can force-release a slot, boost or cancel queued jobs, add or remove slots, and pause granting.
 
-## Install (no build needed)
+<br clear="both">
 
-1. Download the zips from the [latest release](../../releases/latest) (or the `Actions` artifacts).
-2. Unzip and drag the `.app` to `/Applications`.
-3. The apps are not notarised, so the first time macOS blocks them: **right-click the app, choose Open, then Open again**. (Or: System Settings > Privacy & Security > "Open Anyway".)
-4. Each app has a **Launch at Login** item in its menu.
+### The `slot` command
 
-Requires macOS 13 or later. Builds are universal (Apple Silicon and Intel).
+Pick **Install command-line tool** from the menu. It links `slot` into `~/.local/bin`; put that on your `PATH`.
 
-## Build from source
+```sh
+slot run --session me --what "jest" -- yarn jest         # wait for a slot, run, always release
+slot acquire --session me --what "yarn install" --wait   # blocks until GRANTED slot=A
+slot release me                                          # when finished
+slot status                                              # holders and queue
+```
+
+<details>
+<summary><b>More commands and rules</b></summary>
+
+```sh
+slot add-slot | slot remove-slot | slot slots N          # 1-8 slots
+slot prio me 10                                          # priority (higher first)
+```
+
+- Leases expire on their own (45 min by default; `slot heartbeat` extends them), and a dead `--pid` frees its slot.
+- New grants are held while free disk is under 40 GiB, or memory pressure has stayed high for 30 s.
+- State lives in `~/.slotd/`.
+
+</details>
+
+[More about Slot Bar →](apps/SlotBar)
+
+## Install
+
+1. **Download** the apps above, or from the [latest release](../../releases/latest).
+2. **Unzip** and drag each `.app` to `/Applications`.
+3. **Right-click** the app, choose **Open**, then **Open** again. You only do this once: the apps are not notarised, so
+   macOS blocks them the first time. (Or: System Settings > Privacy & Security > "Open Anyway".)
+4. Turn on **Launch at Login** in the app's menu.
+
+<details>
+<summary><b>Build from source</b></summary>
 
 Needs the Xcode command line tools (`xcode-select --install`).
 
@@ -30,28 +135,17 @@ scripts/build-app.sh MemoryBar "Memory Bar"   # one app
 
 Tests: `cd apps/MemoryBar && swift test` (same for `DiskSpaceBar`).
 
-## Slot Bar in 30 seconds
+The icons are in [`design/icons`](design/icons). `design/readme/make.py` redraws the images on this page.
 
-Open Slot Bar, then pick **Install command-line tool** from its menu (links `slot` into `~/.local/bin`; put that on your `PATH`).
+</details>
 
-```sh
-slot acquire --session me --what "yarn install" --wait   # blocks until GRANTED slot=A
-slot release me                                          # when finished
-slot run --session me --what "jest" -- yarn jest         # acquire, run, always release
-slot status                                              # holders and queue
-slot add-slot | slot remove-slot | slot slots N          # 1-8 slots
-slot prio me 10                                          # priority (higher first)
-```
+<details>
+<summary><b>Releasing</b></summary>
 
-Leases expire on their own (default 45 min, `slot heartbeat` extends), a dead `--pid` frees its slot,
-and new grants are held while disk is under 40 GiB or memory pressure has stayed high for 30 s.
-The menu lets you force-release, boost or cancel queued jobs, add or remove slots, and pause granting.
-State lives in `~/.slotd/`. Full details: [apps/SlotBar/README.md](apps/SlotBar/README.md).
-
-## Releasing
-
-Push a tag (`git tag v1.0.0 && git push --tags`). The workflow in `.github/workflows/release.yml` runs the tests,
+Push a tag (`git tag v1.2.3 && git push --tags`). The [release workflow](.github/workflows/release.yml) runs the tests,
 builds the universal apps and attaches the zips to the release.
+
+</details>
 
 ## License
 
