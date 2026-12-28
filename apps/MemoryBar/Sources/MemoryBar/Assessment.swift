@@ -287,3 +287,40 @@ struct AlertNotificationState {
         return true
     }
 }
+
+/// Decides when the opt-in automatic watchman restart should act.
+/// Asks watchman to stop once, forces it if it is still over the limit a minute later,
+/// and otherwise waits between restarts so a watchman that refills quickly isn't restarted in a loop.
+struct WatchmanGuard {
+    static let defaultLimitBytes: UInt64 = 15 << 30
+
+    struct Restart: Equatable {
+        let process: ProcessMemory
+        let force: Bool
+    }
+
+    private var lastStop: (pid: pid_t, date: Date)?
+
+    mutating func check(
+        _ processes: [ProcessMemory],
+        limitBytes: UInt64,
+        myUID: uid_t,
+        now: Date,
+        grace: TimeInterval = 60,
+        cooldown: TimeInterval = 600
+    ) -> Restart? {
+        guard let process = processes.first(where: {
+            $0.name == "watchman" && $0.uid == myUID && $0.pid > 1 && $0.bytes >= limitBytes
+        }) else { return nil }
+
+        if let last = lastStop {
+            let elapsed = now.timeIntervalSince(last.date)
+            if last.pid == process.pid {
+                return elapsed >= grace ? Restart(process: process, force: true) : nil
+            }
+            if elapsed < cooldown { return nil }
+        }
+        lastStop = (process.pid, now)
+        return Restart(process: process, force: false)
+    }
+}

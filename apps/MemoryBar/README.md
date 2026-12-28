@@ -16,12 +16,19 @@ A tiny native macOS menu-bar app, a sibling of Disk Space Bar, that shows memory
   - Android emulator → stop it; iOS simulators → `xcrun simctl shutdown all`
   - other processes you own → stop the largest one; system processes → open Activity Monitor
 - Click any line under **Biggest users** to get the fix for that process group.
-- Anything that stops a process asks for confirmation first. Nothing is ever fixed automatically.
+- Anything that stops a process asks for confirmation first. Nothing is fixed automatically unless you turn on the option below.
+- **Restart watchman Automatically** (off by default) stops watchman when it reaches 15 GB and notifies you. It starts again the next time a tool needs it. If it ignores the request for a minute it is force-stopped, and restarts are at least 10 minutes apart.
 - Turns on **Launch at Login** on first run; toggle it from the menu.
 
-Choose **Warning Levels…** from the menu to change the three thresholds.
+Choose **Settings…** from the menu to change the three warning thresholds, turn the automatic watchman restart on or off, and set its limit.
+
+<img src="../../gallery/memory-bar/settings.png" width="412" alt="Memory Bar settings: three warning levels, and automatic watchman restart with its limit">
 
 `"/Applications/Memory Bar.app/Contents/MacOS/MemoryBar" --dump` prints the current readings in a terminal.
+
+## No notifications?
+
+If the menu says **Notifications are off**, macOS is blocking them and won't ask again. Click that line and turn on **Allow notifications** for Memory Bar. The app picks it up within 10 seconds, no restart needed.
 
 ## Build
 
