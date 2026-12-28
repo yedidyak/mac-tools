@@ -57,7 +57,8 @@ Shows memory and swap use, and warns you *before* macOS starts killing apps.
 - 🟠 Early warning when swap, one process or memory pressure starts climbing
 - 🔴 Critical when memory is nearly gone
 - Names the biggest culprit and offers a one-click fix
-- Always asks before it stops anything
+- Asks before it stops anything
+- Optional: restarts watchman automatically when it passes a size you choose (15 GB by default)
 
 [More about Memory Bar →](apps/MemoryBar)
 

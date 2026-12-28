@@ -113,3 +113,32 @@ private func assess(_ snapshot: MemorySnapshot, history: [(date: Date, bytes: UI
 
     #expect(notified == [false, true, false, true, false, false, false, true])
 }
+
+private func watchman(_ pid: pid_t, _ gigabytes: UInt64, uid: uid_t = me) -> ProcessMemory {
+    ProcessMemory(pid: pid, name: "watchman", uid: uid, bytes: gigabytes * gb)
+}
+
+@Test func watchmanGuardOnlyActsOnMyWatchmanAtTheLimit() {
+    var state = WatchmanGuard()
+    func check(_ process: ProcessMemory) -> WatchmanGuard.Restart? {
+        state.check([process], limitBytes: 15 * gb, myUID: me, now: now)
+    }
+
+    #expect(check(watchman(10, 14)) == nil)
+    #expect(check(watchman(10, 20, uid: 0)) == nil)
+    #expect(check(ProcessMemory(pid: 11, name: "node", uid: me, bytes: 20 * gb)) == nil)
+    #expect(check(watchman(10, 15)) == .init(process: watchman(10, 15), force: false))
+}
+
+@Test func watchmanGuardForcesAStuckProcessAndDoesNotLoop() {
+    var state = WatchmanGuard()
+    func check(_ pid: pid_t, after seconds: TimeInterval) -> Bool? {
+        state.check([watchman(pid, 16)], limitBytes: 15 * gb, myUID: me, now: now.addingTimeInterval(seconds))?.force
+    }
+
+    #expect(check(10, after: 0) == false)
+    #expect(check(10, after: 10) == nil)     // still shutting down
+    #expect(check(10, after: 60) == true)    // ignored the request
+    #expect(check(20, after: 120) == nil)    // new watchman, within the cooldown
+    #expect(check(20, after: 600) == false)
+}

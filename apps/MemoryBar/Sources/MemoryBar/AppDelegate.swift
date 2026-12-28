@@ -9,6 +9,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         static let processWarningGB = "processWarningGB"
         static let freeWarningPercent = "freeWarningPercent"
         static let didOfferLaunchAtLogin = "didOfferLaunchAtLogin"
+        static let autoRestartWatchman = "autoRestartWatchman"
+        static let watchmanLimitGB = "watchmanLimitGB"
     }
 
     private enum NotificationIDs {
@@ -21,7 +23,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private let menu = NSMenu()
     private var refreshTimer: Timer?
     private var notificationsAuthorized = false
+    private var notificationsDenied = false
     private var notificationState = AlertNotificationState()
+    private var watchmanGuard = WatchmanGuard()
     private var swapHistory: [(date: Date, bytes: UInt64)] = []
     private var latest: (snapshot: MemorySnapshot, assessment: Assessment)?
 
@@ -34,11 +38,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         )
     }
 
+    private var watchmanLimitBytes: UInt64 {
+        UInt64(max(0.5, UserDefaults.standard.double(forKey: Preferences.watchmanLimitGB)) * Double(1 << 30))
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         UserDefaults.standard.register(defaults: [
             Preferences.swapWarningGB: Double(Thresholds.default.swapWarningBytes) / Double(1 << 30),
             Preferences.processWarningGB: Double(Thresholds.default.processWarningBytes) / Double(1 << 30),
-            Preferences.freeWarningPercent: Thresholds.default.freeWarningPercent
+            Preferences.freeWarningPercent: Thresholds.default.freeWarningPercent,
+            Preferences.autoRestartWatchman: false,
+            Preferences.watchmanLimitGB: Double(WatchmanGuard.defaultLimitBytes) / Double(1 << 30)
         ])
         NSApp.setActivationPolicy(.accessory)
 
@@ -77,6 +87,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     /// Reading ~1000 processes (and running /bin/ps) takes up to a second, so it runs off the main thread.
     private func refresh() {
+        updateNotificationStatus()
         guard !isRefreshing else { return }
         isRefreshing = true
         Task {
@@ -105,6 +116,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
            notificationState.shouldNotify(level: assessment.level, now: snapshot.date) {
             postWarning(snapshot: snapshot, assessment: assessment)
         }
+
+        restartWatchmanIfNeeded(snapshot)
     }
 
     private func updateStatusTitle(snapshot: MemorySnapshot, level: AlertLevel) {
@@ -138,6 +151,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         addInfo("Memory used: \(MemoryFormat.bytes(snapshot.usedBytes)) of \(MemoryFormat.bytes(snapshot.totalBytes)) (\(MemoryFormat.percent(snapshot.fractionUsed)))")
         addInfo("Swap used: \(MemoryFormat.bytes(snapshot.swapUsedBytes))")
         addInfo("Pressure: \(snapshot.kernelPressure.label) · \(snapshot.freePercent)% available")
+
+        if notificationsDenied {
+            menu.addItem(.separator())
+            addAction("⚠ Notifications are off. Turn On…", #selector(openNotificationSettings), key: "")
+        }
 
         menu.addItem(.separator())
 
@@ -174,10 +192,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         addAction("Open Activity Monitor", #selector(openActivityMonitor), key: "")
         let t = thresholds
         addAction(
-            "Warning Levels: swap \(MemoryFormat.short(t.swapWarningBytes)), process \(MemoryFormat.short(t.processWarningBytes)), \(t.freeWarningPercent)% available…",
-            #selector(changeWarningLevels),
+            "Settings (warn at swap \(MemoryFormat.short(t.swapWarningBytes)), process \(MemoryFormat.short(t.processWarningBytes)), \(t.freeWarningPercent)% available)…",
+            #selector(openSettings),
             key: ""
         )
+
+        let watchmanItem = NSMenuItem(
+            title: "Restart watchman Automatically at \(MemoryFormat.short(watchmanLimitBytes))",
+            action: #selector(toggleAutoRestartWatchman),
+            keyEquivalent: ""
+        )
+        watchmanItem.target = self
+        watchmanItem.state = UserDefaults.standard.bool(forKey: Preferences.autoRestartWatchman) ? .on : .off
+        menu.addItem(watchmanItem)
 
         let loginItem = NSMenuItem(title: "Launch at Login", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
         loginItem.target = self
@@ -272,6 +299,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         }
     }
 
+    /// The only fix that runs without asking, and only when the user has turned it on.
+    private func restartWatchmanIfNeeded(_ snapshot: MemorySnapshot) {
+        guard UserDefaults.standard.bool(forKey: Preferences.autoRestartWatchman),
+              let restart = watchmanGuard.check(
+                  snapshot.processes,
+                  limitBytes: watchmanLimitBytes,
+                  myUID: getuid(),
+                  now: snapshot.date
+              ) else { return }
+
+        guard kill(restart.process.pid, restart.force ? SIGKILL : SIGTERM) == 0 else { return }
+        NSLog("Stopped watchman (pid %d) at %@%@", restart.process.pid, MemoryFormat.bytes(restart.process.bytes), restart.force ? ", forced" : "")
+
+        guard notificationsAuthorized, !restart.force else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "Restarting watchman"
+        content.body = "It was using \(MemoryFormat.bytes(restart.process.bytes)). It starts again the next time a tool needs it."
+        UNUserNotificationCenter.current().add(
+            UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        )
+    }
+
+    @objc private func toggleAutoRestartWatchman() {
+        let defaults = UserDefaults.standard
+        defaults.set(!defaults.bool(forKey: Preferences.autoRestartWatchman), forKey: Preferences.autoRestartWatchman)
+        refresh()
+    }
+
     private func showError(_ title: String, _ message: String) {
         let alert = NSAlert()
         alert.messageText = title
@@ -289,13 +344,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private func requestNotificationAuthorization() {
         let center = UNUserNotificationCenter.current()
         center.delegate = self
-        center.requestAuthorization(options: [.alert, .sound]) { [weak self] granted, _ in
+        center.requestAuthorization(options: [.alert, .sound]) { [weak self] _, error in
+            if let error { NSLog("Notifications unavailable: %@", error.localizedDescription) }
+            Task { @MainActor in self?.refresh() }
+        }
+    }
+
+    /// Permission can change in System Settings at any time, and macOS never asks again once it is denied.
+    private func updateNotificationStatus() {
+        UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in
+            let status = settings.authorizationStatus
             Task { @MainActor in
                 guard let self else { return }
-                self.notificationsAuthorized = granted
+                let authorized = status == .authorized || status == .provisional
+                let changed = authorized != self.notificationsAuthorized || (status == .denied) != self.notificationsDenied
+                self.notificationsAuthorized = authorized
+                self.notificationsDenied = status == .denied
+                guard changed else { return }
+                // Start over, so a warning that is already active is delivered once notifications work.
                 self.notificationState = AlertNotificationState()
                 self.refresh()
             }
+        }
+    }
+
+    @objc private func openNotificationSettings() {
+        let id = Bundle.main.bundleIdentifier ?? ""
+        if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=\(id)") {
+            NSWorkspace.shared.open(url)
         }
     }
 
@@ -356,24 +432,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     // MARK: Settings
 
-    @objc private func changeWarningLevels() {
+    @objc private func openSettings() {
         let defaults = UserDefaults.standard
         let swapField = numberField(defaults.double(forKey: Preferences.swapWarningGB))
         let processField = numberField(defaults.double(forKey: Preferences.processWarningGB))
         let freeField = numberField(Double(defaults.integer(forKey: Preferences.freeWarningPercent)))
+        let watchmanField = numberField(defaults.double(forKey: Preferences.watchmanLimitGB))
+        let watchmanCheckbox = NSButton(checkboxWithTitle: "Restart watchman automatically at", target: nil, action: nil)
+        watchmanCheckbox.state = defaults.bool(forKey: Preferences.autoRestartWatchman) ? .on : .off
 
         let grid = NSGridView(views: [
             [NSTextField(labelWithString: "Warn when swap reaches"), swapField, NSTextField(labelWithString: "GB")],
             [NSTextField(labelWithString: "Warn when one process reaches"), processField, NSTextField(labelWithString: "GB")],
-            [NSTextField(labelWithString: "Warn when available memory falls to"), freeField, NSTextField(labelWithString: "%")]
+            [NSTextField(labelWithString: "Warn when available memory falls to"), freeField, NSTextField(labelWithString: "%")],
+            [watchmanCheckbox, watchmanField, NSTextField(labelWithString: "GB")]
         ])
         grid.rowSpacing = 8
         grid.columnSpacing = 8
-        grid.frame = NSRect(x: 0, y: 0, width: 380, height: 90)
+        grid.frame = NSRect(x: 0, y: 0, width: 380, height: 120)
 
         let alert = NSAlert()
-        alert.messageText = "Memory Warning Levels"
-        alert.informativeText = "The menu bar turns orange and you get a notification when any of these is reached. It turns red when macOS itself reports memory pressure."
+        alert.messageText = "Memory Bar Settings"
+        alert.informativeText = "The menu bar turns orange and you get a notification when a warning level is reached. It turns red when macOS itself reports memory pressure."
         alert.addButton(withTitle: "Save")
         alert.addButton(withTitle: "Cancel")
         alert.accessoryView = grid
@@ -383,14 +463,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         guard let swap = parse(swapField), swap > 0,
               let process = parse(processField), process > 0,
-              let free = parse(freeField), (0...100).contains(free) else {
-            showError("Invalid Warning Levels", "Enter sizes above 0 GB and a percentage from 0 to 100.")
+              let free = parse(freeField), (0...100).contains(free),
+              let watchman = parse(watchmanField), watchman > 0 else {
+            showError("Invalid Settings", "Enter sizes above 0 GB and a percentage from 0 to 100.")
             return
         }
 
         defaults.set(swap, forKey: Preferences.swapWarningGB)
         defaults.set(process, forKey: Preferences.processWarningGB)
         defaults.set(Int(free.rounded()), forKey: Preferences.freeWarningPercent)
+        defaults.set(watchman, forKey: Preferences.watchmanLimitGB)
+        defaults.set(watchmanCheckbox.state == .on, forKey: Preferences.autoRestartWatchman)
         notificationState = AlertNotificationState()
         refresh()
     }
