@@ -15,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private let freeItem = NSMenuItem(title: "Free: —", action: nil, keyEquivalent: "")
     private let usedItem = NSMenuItem(title: "Used: —", action: nil, keyEquivalent: "")
     private let capacityItem = NSMenuItem(title: "Capacity: —", action: nil, keyEquivalent: "")
+    private let notificationsOffItem = NSMenuItem(title: "⚠ Notifications are off. Turn On…", action: nil, keyEquivalent: "")
     private var refreshTimer: Timer?
     private var notificationsAuthorized = false
     private var warningState = LowSpaceWarningState()
@@ -76,6 +77,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             menu.addItem(item)
         }
 
+        notificationsOffItem.action = #selector(openNotificationSettings)
+        notificationsOffItem.target = self
+        notificationsOffItem.isHidden = true
+        menu.addItem(notificationsOffItem)
+
         menu.addItem(.separator())
 
         let refreshItem = NSMenuItem(title: "Refresh Now", action: #selector(refreshFromMenu), keyEquivalent: "r")
@@ -102,6 +108,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     }
 
     private func refresh() {
+        updateNotificationStatus()
+
         do {
             let snapshot = try DiskSpace.systemVolumeSnapshot()
             let free = DiskSpace.formattedBytes(snapshot.freeBytes)
@@ -161,13 +169,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private func requestNotificationAuthorization() {
         let center = UNUserNotificationCenter.current()
         center.delegate = self
-        center.requestAuthorization(options: [.alert, .sound]) { [weak self] granted, _ in
+        center.requestAuthorization(options: [.alert, .sound]) { [weak self] _, error in
+            if let error { NSLog("Notifications unavailable: %@", error.localizedDescription) }
+            Task { @MainActor in self?.updateNotificationStatus() }
+        }
+    }
+
+    /// Checked on every refresh, because notifications can be turned on or off in System Settings at any time.
+    private func updateNotificationStatus() {
+        UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in
+            let status = settings.authorizationStatus
             Task { @MainActor in
                 guard let self else { return }
-                self.notificationsAuthorized = granted
+                self.notificationsOffItem.isHidden = status != .denied
+                let authorized = status == .authorized || status == .provisional
+                guard authorized != self.notificationsAuthorized else { return }
+                self.notificationsAuthorized = authorized
+                // Start over, so a warning that is already active is delivered once notifications work.
                 self.warningState.reset()
                 self.refresh()
             }
+        }
+    }
+
+    @objc private func openNotificationSettings() {
+        let id = Bundle.main.bundleIdentifier ?? ""
+        if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=\(id)") {
+            NSWorkspace.shared.open(url)
         }
     }
 

@@ -11,6 +11,10 @@ A tiny native macOS menu-bar app that displays free space on the system disk.
 Choose **Warning Level** from the app's menu to enter any threshold from 0–100%. The setting is saved between launches.
 The app notifies once when space becomes low, then waits until free space recovers above the threshold before it can notify again.
 
+## No notifications?
+
+If the menu says **Notifications are off**, macOS is blocking them and won't ask again. Click that line and turn on **Allow notifications** for Disk Space Bar. The app picks it up within 20 seconds, no restart needed.
+
 ## Build
 
 Requires macOS 13 or later and the Xcode command-line tools.
